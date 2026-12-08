@@ -1,6 +1,7 @@
 """Personal Gmail adapter using Google's installed-application OAuth flow."""
 import base64
 import json
+import logging
 import os
 from datetime import datetime, timezone
 from email import policy
@@ -10,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from app.agents.base import EmailAgent
+from app.services import credential_store as store
 from app.services.control import check_cancelled
 
 SCOPES = ["https://www.googleapis.com/auth/gmail.modify"]
@@ -20,10 +22,27 @@ class GmailAgent(EmailAgent):
         self.client = client
 
     @staticmethod
-    def _client_config(credentials_file=None):
-        path = Path(credentials_file or os.environ.get(
-            "GMAIL_CLIENT_SECRET_FILE", "~/.config/EmailSiftingAgent/gmail-client.json"
-        )).expanduser()
+    def default_client_path():
+        from app.parser import parser
+        return Path(parser.USER_OPTIONS_DIR) / "gmail-client.json"
+
+    @classmethod
+    def client_path(cls, credentials_file=None):
+        return Path(credentials_file or os.environ.get("GMAIL_CLIENT_SECRET_FILE")
+                    or cls.default_client_path()).expanduser()
+
+    @classmethod
+    def save_client_file(cls, source):
+        """Validate a chosen client JSON and keep a private copy for future launches."""
+        from app.services.journal import write_private_json
+        config = cls._client_config(source)
+        destination = cls.default_client_path()
+        write_private_json(destination, config)
+        return destination
+
+    @classmethod
+    def _client_config(cls, credentials_file=None):
+        path = cls.client_path(credentials_file)
         try:
             with path.open(encoding="utf-8") as source:
                 config = json.load(source)
@@ -57,12 +76,49 @@ class GmailAgent(EmailAgent):
         return config
 
     @classmethod
-    def authenticate(cls, credentials_file=None):
+    def authenticate(cls, credentials_file=None, remember=False):
         from google_auth_oauthlib.flow import InstalledAppFlow
-        from googleapiclient.discovery import build
 
         flow = InstalledAppFlow.from_client_config(cls._client_config(credentials_file), SCOPES)
         credentials = flow.run_local_server(port=0, timeout_seconds=180)
+        agent = cls._connect(credentials)
+        if remember:
+            try:
+                store.save_session("gmail", agent.account,
+                                   {"authorized_user": json.loads(credentials.to_json())})
+            except Exception:
+                logging.getLogger(__name__).exception("Could not remember the Gmail login")
+        else:
+            store.forget_session()
+        return agent
+
+    @classmethod
+    def restore(cls):
+        """Reconnect the remembered Gmail account using its saved refresh token."""
+        from google.auth.exceptions import RefreshError, TransportError
+        from google.auth.transport.requests import Request
+        from google.oauth2.credentials import Credentials
+
+        data = store.load_session("gmail")
+        try:
+            credentials = Credentials.from_authorized_user_info(data["authorized_user"], SCOPES)
+        except (KeyError, TypeError, ValueError) as error:
+            store.forget_session()
+            raise store.SavedLoginInvalid("The saved Gmail login is damaged") from error
+        try:
+            credentials.refresh(Request())
+        except RefreshError as error:
+            store.forget_session()
+            raise store.SavedLoginInvalid(
+                "Your saved Gmail login has expired or was revoked") from error
+        except TransportError as error:
+            raise store.SavedLoginUnavailable(f"Could not reach Google: {error}") from error
+        return cls._connect(credentials)
+
+    @classmethod
+    def _connect(cls, credentials):
+        from googleapiclient.discovery import build
+
         client = build("gmail", "v1", credentials=credentials, cache_discovery=False)
         try:
             profile = client.users().getProfile(userId="me").execute()
@@ -70,11 +126,12 @@ class GmailAgent(EmailAgent):
             client.close()
             raise
         agent = cls(client)
+        agent.account = profile["emailAddress"]
         agent.mailbox_key = f"gmail:{profile['emailAddress'].lower()}"
         return agent
 
     def logout(self):
-        # Credentials are session-only and never written to disk.
+        store.forget_session()
         if self.client is not None:
             self.client.close()
             self.client = None
@@ -171,13 +228,86 @@ class GmailAgent(EmailAgent):
                 break
         return selected
 
+    supports_unsubscribe = True
+    LIST_HEADERS = ["From", "Subject", "List-Unsubscribe", "List-Unsubscribe-Post"]
+    # messages.get costs 5 quota units; Gmail allows 250 units/user/second.
+    HEADER_BATCH = 25
+
+    async def get_list_headers(self, max_messages=500, *, cancel=None, progress=None):
+        if max_messages < 1:
+            raise ValueError("max_messages must be positive")
+        ids, page = [], None
+        while len(ids) < max_messages:
+            check_cancelled(cancel)
+            response = self._messages().list(
+                userId="me", q="-in:sent -in:drafts -in:chats",
+                maxResults=min(500, max_messages - len(ids)), pageToken=page,
+            ).execute()
+            ids.extend(item["id"] for item in response.get("messages", []))
+            page = response.get("nextPageToken")
+            if not page:
+                break
+        ids = ids[:max_messages]
+        records = {}
+        for start in range(0, len(ids), self.HEADER_BATCH):
+            check_cancelled(cancel)
+            chunk = ids[start:start + self.HEADER_BATCH]
+            failed = []
+
+            def received(request_id, response, exception):
+                if exception is None:
+                    records[request_id] = response
+                else:
+                    failed.append(request_id)
+
+            batch = self.client.new_batch_http_request(callback=received)
+            for message_id in chunk:
+                batch.add(self._metadata_request(message_id), request_id=message_id)
+            batch.execute()
+            # Reads are safe to repeat; retry rate-limited items one at a time.
+            for message_id in failed:
+                check_cancelled(cancel)
+                records[message_id] = self._metadata_request(message_id).execute()
+            if progress:
+                progress("Scanning for mailing lists...", min(start + len(chunk), len(ids)), len(ids))
+        return [self._list_header_record(records[message_id]) for message_id in ids]
+
+    def _metadata_request(self, message_id):
+        return self._messages().get(
+            userId="me", id=message_id, format="metadata",
+            metadataHeaders=self.LIST_HEADERS, fields="id,internalDate,payload/headers")
+
+    @staticmethod
+    def _list_header_record(record):
+        headers = {}
+        for header in record.get("payload", {}).get("headers", []):
+            headers.setdefault(header.get("name", "").lower(), header.get("value", ""))
+        name, address = parseaddr(headers.get("from", ""))
+        return SimpleNamespace(
+            id=record["id"], sender=address.lower(), name=name,
+            subject=headers.get("subject", ""),
+            received=datetime.fromtimestamp(int(record["internalDate"]) / 1000, timezone.utc),
+            list_unsubscribe=headers.get("list-unsubscribe", ""),
+            list_unsubscribe_post=headers.get("list-unsubscribe-post", ""),
+        )
+
+    async def send_unsubscribe_email(self, address, subject, body):
+        from email.message import EmailMessage
+        message = EmailMessage()
+        message["To"] = address
+        message["Subject"] = subject
+        message.set_content(body)
+        raw = base64.urlsafe_b64encode(message.as_bytes()).decode("ascii")
+        return self._messages().send(userId="me", body={"raw": raw}).execute()
+
     async def list_destinations(self):
-        labels = self.client.users().labels().list(userId="me").execute().get("labels", [])
+        labels =self.client.users().labels().list(userId="me").execute().get("labels", [])
         self._labels = labels
         return {"Archive": "archive", **{label["name"]: label["id"] for label in labels
                                           if label.get("type") == "user"}}
 
     async def close(self):
+        # Ending the app session keeps any remembered login.
         if self.client is not None:
             self.client.close()
             self.client = None

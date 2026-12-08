@@ -50,13 +50,34 @@ See the [Microsoft desktop registration guide](https://learn.microsoft.com/en-us
 The Entra registration is external configuration and cannot be checked by the
 offline tests.
 
-Both providers now keep tokens in memory for the session. There is no automatic
-Microsoft login or new persistent token cache. Sign out closes the app's client
-and credentials; it does not revoke account consent or sign out your browser.
-Legacy authentication records are removed on Microsoft sign out. Persistent token
-caches created by older versions are no longer read, but are not automatically
-erased; remove those separately if upgrading. Browser authentication waits up to
-180 seconds. Closing during login waits for that operation to end.
+### Staying signed in
+
+**Stay signed in on this computer** (on the login page, on by default) remembers
+one account between launches. On the next start the app reconnects silently and
+shows **Continue as ...** if that needs a retry (for example while offline). It
+never opens a browser on its own: if the saved login has expired or was revoked,
+it is forgotten and you are asked to log in again.
+
+What is saved: the Microsoft MSAL token cache and account record, or the Google
+refresh token. It is encrypted in `~/.config/EmailSiftingAgent/session.bin` with a
+random key held in the system keyring (Secret Service/KWallet, macOS Keychain,
+Windows Credential Locker). If no keyring is available the key is written to
+`session.key` beside it with owner-only permissions, which protects the tokens
+only as well as your account does. `session.json` holds only the provider and
+account name.
+
+**Log out** forgets the saved login; closing the window keeps it. Turning the
+toggle off forgets it immediately, and later logins stay in memory for the
+session only. Neither revokes the app's consent or signs your browser out.
+Legacy `~/.email-sifting-auth.json` records are removed on Microsoft sign out.
+
+Gmail note: while your Google Cloud OAuth app's publishing status is **Testing**,
+Google expires its refresh tokens after 7 days, so you will be asked to log in
+again weekly. Setting the app to **In production** (it can stay unverified for
+personal use) removes that limit.
+
+Browser authentication waits up to 180 seconds. Closing during login waits for
+that operation to end.
 Login and mailbox requests use the same CAE token cache mode. Preview never
 starts an interactive login; if silent renewal is unavailable, the app asks you
 to log out and log in again instead of opening a second browser flow.
@@ -72,10 +93,11 @@ following the [Google Python quickstart](https://developers.google.com/workspace
 For a personal account, configure an External audience and add yourself as a test
 user while the OAuth app is in testing. Download the client JSON and select it
 using **Choose Gmail client JSON...**, then choose **Log in with Gmail** and
-approve `gmail.modify`. The selection lasts for the current app session. For a
-default on future launches, save the JSON to
-`~/.config/EmailSiftingAgent/gmail-client.json`, or set `GMAIL_CLIENT_SECRET_FILE`
-to its path. A file selected in the app takes precedence over these defaults.
+approve `gmail.modify`. The chosen file is checked first, then a private copy is
+saved to `~/.config/EmailSiftingAgent/gmail-client.json` so you only do this once
+(the button then reads **Change Gmail client JSON...**). You can instead place the
+file there yourself or set `GMAIL_CLIENT_SECRET_FILE` to its path; a file chosen in
+the app takes precedence for that session.
 
 Authentication opens your browser and temporarily listens at
 `http://localhost:<available-port>/` for Google's callback. The Google SDK starts
@@ -108,14 +130,14 @@ checks and saved IDs preserve ties across batches.
 2. Use **Refresh folders / labels** to reload destinations. Move uses a selection
    list. All pending destinations are checked before any mailbox modification.
 3. Choose the scope and click **Preview**. Inspect message subjects, rules,
-   actions, and settings on **Results**. Preview makes no mailbox changes and
+   senders and actions on **Results**. Preview makes no mailbox changes and
    does not advance the checkpoint.
-4. Return to **Sift** and click **Apply preview**. The reviewed action list is
+4. On **Results**, click **Apply these changes**. The reviewed action list is
    frozen; edits to rules apply to your next preview. Progress and outcomes appear
    in Results. You can export the report as JSON.
 
 The incremental scope processes the oldest unprocessed messages, up to the limit
-(1–10000). The newest scope reprocesses only the newest capped batch, not every
+(1–10000, set under **Settings → Emails per sift**). The newest scope reprocesses only the newest capped batch, not every
 message in a large inbox. Checkpoints belong to the authenticated mailbox;
 switching accounts resets the checkpoint, while recovery batches remain separate.
 
@@ -123,6 +145,26 @@ Cancel stops between messages or fetch requests. All actions for a started
 message finish unless an action fails. Completed changes remain. Closing drains
 completion callbacks before destroying the window, so a successful batch still
 saves its checkpoint. Provider requests already in flight must finish first.
+
+## Unsubscribe from mailing lists
+
+The **Unsubscribe** tab (Gmail only for now) scans the newest messages outside
+Sent/Drafts for `List-Unsubscribe` headers and lists one row per sender, most
+frequent first. Select senders you want and choose **Keep selected**; they are
+saved in `unsubscribe_keep` and hidden from future scans until you choose
+**Forget kept senders**. **Unsubscribe from N listed** then asks for confirmation
+and, per sender, uses the first method that works:
+
+1. RFC 8058 one-click: an HTTPS POST of `List-Unsubscribe=One-Click`. Redirects
+   are not followed, and links resolving to private or local addresses are refused.
+2. A `mailto:` request sent from your Gmail account (covered by `gmail.modify`).
+3. Otherwise the row is marked **Needs browser** and you are offered to open the
+   sender's page. Plain unsubscribe links are never fetched automatically, since
+   visiting them can confirm your address or trigger other actions.
+
+Successful senders are recorded in `unsubscribed` with a timestamp and hidden
+from later scans, unless they are still emailing a week after unsubscribing.
+Existing messages are not deleted or moved; use rules for that.
 
 ## Recover an interrupted batch
 
@@ -136,8 +178,8 @@ can run for that mailbox.
 An action is recorded as **uncertain** before its request begins. A crash or
 request error can therefore leave uncertainty about whether the server applied
 the change. The app will not automatically replay it. Inspect the message in the
-provider, select the action in Results, and choose either **Retry selected
-uncertain action** or **Mark selected action completed**. Then apply the remaining
+provider, select the **Needs review** row in Results, and choose either **Retry it**
+or **Mark it done**. Then apply the remaining
 preview. For an uncertain Move, immutable Microsoft IDs and stable Gmail IDs keep
 the recovery reference valid. If you manually deleted the message or made other
 changes, inspect every remaining action before proceeding.

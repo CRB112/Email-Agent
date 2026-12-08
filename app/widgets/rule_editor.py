@@ -39,7 +39,12 @@ class RuleEditor(ttk.Frame):
 
         self._add_entry("Name", self.name, 0)
         self._build_match_selector(allow_match_type_changes)
-        self._add_entry("Priority", self.priority, 2)
+        ttk.Label(self, text="Priority:").grid(row=2, column=0, sticky="w", padx=(0, 10), pady=3)
+        priority = ttk.Frame(self)
+        priority.grid(row=2, column=1, sticky="ew", pady=3)
+        ttk.Entry(priority, textvariable=self.priority, width=8).pack(side="left")
+        ttk.Label(priority, text="Lower numbers run first.",
+                  bootstyle="secondary").pack(side="left", padx=(10, 0))
 
         ttk.Label(self, text="Conditions:").grid(
             row=3, column=0, sticky="nw", padx=(0, 10), pady=3

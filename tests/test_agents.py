@@ -139,17 +139,19 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         page = SimpleNamespace(controller=SimpleNamespace(closing=False, worker=Mock()),
             login_button=Mock(), gmail_button=Mock(), status=Mock(),
             gmail_setup_button=Mock(), gmail_credentials_file="/tmp/chosen-client.json",
-            _logged_in=Mock(), _login_failed=Mock())
+            _logged_in=Mock(), _login_failed=Mock(), _set_busy=Mock(),
+            remember=Mock(get=Mock(return_value=True)))
         page.login_button.instate.return_value = False
         with patch.object(GmailAgent, "authenticate") as authenticate:
             LoginPage.login_gmail(page)
             authenticate.assert_not_called()
             page.controller.worker.submit.call_args.args[0](Mock())
-            authenticate.assert_called_once_with("/tmp/chosen-client.json")
+            authenticate.assert_called_once_with("/tmp/chosen-client.json", remember=True)
 
     def test_login_clears_checkpoint_but_preserves_rules(self):
         page = SimpleNamespace(provider="gmail", login_button=Mock(), gmail_button=Mock(),
-                               gmail_setup_button=Mock(), controller=Mock(), _login_failed=Mock())
+                               gmail_setup_button=Mock(), controller=Mock(), _login_failed=Mock(),
+                               _set_busy=Mock())
         options = {"rules": ["saved"], "last_sift_at": "old", "last_sift_ids": ["old-id"]}
         with patch("app.pages.login_page.loadUserOptions", return_value=options), \
              patch("app.pages.login_page.saveUserOptions") as save:
@@ -161,7 +163,8 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.agent.mailbox_key = "gmail:person@example.com"
         options = {"mailbox_key": self.agent.mailbox_key, "last_sift_at": "old", "last_sift_ids": ["a"]}
         page = SimpleNamespace(provider="gmail", login_button=Mock(), gmail_button=Mock(),
-                               gmail_setup_button=Mock(), controller=Mock(), _login_failed=Mock())
+                               gmail_setup_button=Mock(), controller=Mock(), _login_failed=Mock(),
+                               _set_busy=Mock())
         with patch("app.pages.login_page.loadUserOptions", return_value=options), \
              patch("app.pages.login_page.saveUserOptions") as save:
             LoginPage._logged_in(page, self.agent)

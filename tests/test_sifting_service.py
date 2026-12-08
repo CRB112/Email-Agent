@@ -139,13 +139,14 @@ class CompletionTests(unittest.TestCase):
         button.instate.return_value = False
         page = SimpleNamespace(controller=SimpleNamespace(closing=False, worker=Mock()),
                                login_button=button, gmail_setup_button=Mock(), status=Mock(),
-                               _logged_in=Mock(), _login_failed=Mock())
+                               _logged_in=Mock(), _login_failed=Mock(), _set_busy=Mock(),
+                               remember=Mock(get=Mock(return_value=False)))
         with patch("app.pages.login_page.authenticate") as authenticate:
             LoginPage.login(page)
             authenticate.assert_not_called()
             job = page.controller.worker.submit.call_args.args[0]
             job(Mock())
-            authenticate.assert_called_once()
+            authenticate.assert_called_once_with(remember=False)
             button.instate.return_value = True
             LoginPage.login(page)
             page.controller.worker.submit.assert_called_once()

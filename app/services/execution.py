@@ -36,8 +36,10 @@ def plan_actions(emails, options):
                     break
             if deleted:
                 break
+        sender = getattr(getattr(getattr(email, "from_", None), "email_address", None), "address", None)
         records.append({"message_id": email.id, "current_id": email.id,
-                        "subject": email.subject or "(no subject)", "actions": steps})
+                        "subject": email.subject or "(no subject)",
+                        "sender": sender if isinstance(sender, str) else "", "actions": steps})
     return records
 
 

@@ -6,6 +6,22 @@ import ttkbootstrap as ttk
 from app.rules.definitions import FIELD_CHOICES
 
 
+LABELS = {
+    "Folder": "Folder / label:",
+    "CaseSensitive": "Case-sensitive:",
+    "Type": "Needs:",
+    "Sub": "Subject:",
+    "Sender": "Sender address:",
+}
+
+HINTS = {
+    "Words": "Separate several words with commas.",
+    "Type": "Any: one of the words is enough. All: every word must appear.",
+    "Sub": "The whole subject must match exactly.",
+    "Domain": "For example example.com",
+}
+
+
 class FieldEditor(ttk.Frame):
     """Edit the existing fields in a dictionary without losing their types."""
 
@@ -18,7 +34,8 @@ class FieldEditor(ttk.Frame):
             ttk.Label(self, text="No additional settings").pack(anchor="w")
             return
 
-        for row, (name, value) in enumerate(values.items()):
+        row = 0
+        for name, value in values.items():
             ttk.Label(self, text=self._label(name)).grid(
                 row=row,
                 column=0,
@@ -30,13 +47,18 @@ class FieldEditor(ttk.Frame):
             editor = self._create_editor(name, value)
             editor["widget"].grid(row=row, column=1, sticky="ew", pady=3)
             self._fields[name] = editor
+            row += 1
+            if name in HINTS:
+                ttk.Label(self, text=HINTS[name], bootstyle="secondary", wraplength=360,
+                          justify="left").grid(row=row, column=1, sticky="w", pady=(0, 4))
+                row += 1
 
         self.grid_columnconfigure(1, weight=1)
         if "Folder" in self._fields and not self.destinations:
             ttk.Label(
                 self, text="No folders or labels loaded. Use Refresh folders / labels on the Rules tab.",
                 wraplength=320, justify="left", bootstyle="warning",
-            ).grid(row=len(values), column=0, columnspan=2, sticky="w", pady=(4, 0))
+            ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
     def values(self):
         return {
@@ -116,9 +138,9 @@ class FieldEditor(ttk.Frame):
 
     @staticmethod
     def _label(name):
-        if name == "Folder":
-            return "Folder / label:"
-        return str(name).replace("_", " ").strip().title() + ":"
+        if name in LABELS:
+            return LABELS[name]
+        return str(name).replace("_", " ").strip().capitalize() + ":"
 
 
 class MarkFieldEditor(ttk.Frame):

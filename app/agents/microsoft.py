@@ -13,9 +13,19 @@ class MicrosoftGraphAgent(EmailAgent):
         self.http_client = getattr(client, "email_sifting_http_client", None)
 
     @classmethod
-    def authenticate(cls):
-        agent = cls(graph.authenticate())
-        agent.mailbox_key = agent.client.email_sifting_mailbox_key
+    def authenticate(cls, remember=False):
+        return cls._connected(graph.authenticate(remember=remember))
+
+    @classmethod
+    def restore(cls):
+        """Reconnect the remembered account silently; see credential_store errors."""
+        return cls._connected(graph.restore())
+
+    @classmethod
+    def _connected(cls, client):
+        agent = cls(client)
+        agent.mailbox_key = client.email_sifting_mailbox_key
+        agent.account = getattr(client, "email_sifting_account", None)
         return agent
 
     def logout(self):

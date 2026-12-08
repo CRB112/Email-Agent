@@ -58,6 +58,8 @@ def validate_options(options):
         raise ValueError("Settings must be a JSON object.")
     if type(options.get("schema_version", 1)) is not int or options.get("schema_version", 1) != 1:
         raise ValueError("Unsupported settings version.")
+    if type(options.get("remember_login", True)) is not bool:
+        raise ValueError("Stay signed in must be true or false.")
     limit = options.get("max_emails", 100)
     if type(limit) is not int or not 1 <= limit <= 10000:
         raise ValueError("Maximum emails must be between 1 and 10000.")
@@ -78,4 +80,11 @@ def validate_options(options):
     ids = options.get("last_sift_ids", [])
     if not isinstance(ids, list) or any(not isinstance(value, str) for value in ids):
         raise ValueError("Checkpoint IDs must be an array of strings.")
+    keep = options.get("unsubscribe_keep", [])
+    if not isinstance(keep, list) or any(not isinstance(value, str) for value in keep):
+        raise ValueError("Kept senders must be an array of strings.")
+    history = options.get("unsubscribed", {})
+    if not isinstance(history, dict) or any(
+            not isinstance(key, str) or not isinstance(value, str) for key, value in history.items()):
+        raise ValueError("Unsubscribe history must map senders to timestamps.")
     return options

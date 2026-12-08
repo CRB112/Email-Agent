@@ -12,5 +12,5 @@ else
     python_executable="python3"
 fi
 
-"$python_executable" -m unittest discover -s tests -v
+"$python_executable" -m unittest discover -s tests -t . -v
 "$python_executable" -m tests.simulate "$@"

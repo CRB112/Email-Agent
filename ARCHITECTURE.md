@@ -7,7 +7,9 @@ shutdown; Tk continues draining completions until shutdown finishes.
 
 `EmailAgent` abstracts authentication, fetching, destinations, delete, move, mark,
 and session cleanup. `MicrosoftGraphAgent` owns an explicit Graph HTTP client and
-session-only Azure credential. `GmailAgent` owns a session-only Google client.
+Azure credential whose MSAL cache is optionally persisted. `GmailAgent` owns a Google
+client. `services/credential_store.py` keeps one remembered login encrypted at rest
+(key in the OS keyring); each agent's `restore()` reconnects it without a browser.
 Legacy raw Graph clients are wrapped by `as_agent` at the public boundary.
 
 `validation.py` validates settings on load/save, editor submission, and planning.

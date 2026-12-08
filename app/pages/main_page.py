@@ -14,10 +14,30 @@ from app.parser.parser import (
     loadUserOptions,
     saveUserOptions,
 )
-from app.rules.definitions import create_rule_template
+from app.rules.definitions import create_rule_template, describe_action
 from app.widgets.rule_card import RuleCard
 from app.widgets.rule_editor import RuleEditor
 from app.widgets.scrollable_frame import ScrollableFrame
+from app.widgets.unsubscribe_tab import UnsubscribeTab
+
+
+STATUS_LABELS = {"pending": "To do", "done": "Done", "uncertain": "Needs review"}
+
+
+class _MirroredLabel:
+    """Lets one status message appear on both the Sift and Results tabs."""
+
+    def __init__(self, *labels):
+        self.labels = labels
+
+    def config(self, **options):
+        for label in self.labels:
+            label.config(**options)
+
+    configure = config
+
+    def cget(self, option):
+        return self.labels[0].cget(option)
 
 
 def error_text(error):
@@ -34,6 +54,7 @@ class MainPage(ttk.Frame):
         super().__init__(parent)
         self.controller = controller
         self.sifting = False
+        self.unsubscribing = False
         self.cancel_event = Event()
         self.preview_result = None
         self.destinations = {}
@@ -54,6 +75,8 @@ class MainPage(ttk.Frame):
 
         self.notebook.add(self.sift_tab, text="Sift")
         self.notebook.add(self.rules_tab, text="Rules")
+        self.unsubscribe_tab = UnsubscribeTab(self.notebook, self)
+        self.notebook.add(self.unsubscribe_tab, text="Unsubscribe")
         self.notebook.add(self.settings_tab, text="Settings")
         self.notebook.add(self.results_tab, text="Results")
 
@@ -62,6 +85,7 @@ class MainPage(ttk.Frame):
         self._build_rules_tab()
         self._build_settings_tab()
         self._build_results_tab()
+        self.status = _MirroredLabel(self.status, self.results_status)
 
         self.refresh_rules()
         self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
@@ -75,6 +99,8 @@ class MainPage(ttk.Frame):
             padding=(10, 2),
         )
         self.logout_button.place(relx=1.0, x=-26, y=19, anchor="ne")
+        self.account_label = ttk.Label(self, text="", bootstyle="secondary")
+        self.account_label.place(relx=1.0, x=-110, y=24, anchor="ne")
 
     def _build_sift_tab(self):
         ttk.Label(
@@ -104,7 +130,7 @@ class MainPage(ttk.Frame):
         ).pack(anchor="w")
         ttk.Radiobutton(
             scope,
-            text="Newest emails again (up to the configured limit)",
+            text="Newest emails again (up to the limit set in Settings)",
             variable=self.sift_mode,
             value="all",
         ).pack(anchor="w")
@@ -121,11 +147,6 @@ class MainPage(ttk.Frame):
             padding=(34, 10),
         )
         self.go_button.pack(pady=(20, 8))
-        self.apply_button = ttk.Button(
-            self.sift_tab, text="Apply preview", command=self.apply_preview,
-            state="disabled", bootstyle="warning", padding=(20, 8),
-        )
-        self.apply_button.pack(pady=(0, 8))
         self.cancel_button = ttk.Button(
             self.sift_tab, text="Cancel", command=self.cancel_sift,
             state="disabled", bootstyle="secondary outline",
@@ -144,7 +165,7 @@ class MainPage(ttk.Frame):
 
     def _build_rules_tab(self):
         heading = ttk.Frame(self.rules_tab)
-        heading.pack(fill="x", padx=30, pady=(40, 18))
+        heading.pack(fill="x", padx=30, pady=(28, 14))
 
         ttk.Label(
             heading,
@@ -153,36 +174,19 @@ class MainPage(ttk.Frame):
             bootstyle="primary",
         ).grid(row=0, column=0, sticky="w")
 
-        email_limit = ttk.Frame(heading)
-        email_limit.grid(row=0, column=1, sticky="e")
-        ttk.Label(email_limit, text="MAX emails per sift:").grid(
-            row=1, column=0, sticky="e"
-        )
-        ttk.Entry(
-            email_limit,
-            textvariable=self.max_emails,
-            width=8,
-        ).grid(row=1, column=1, padx=(8, 6))
-        self.max_emails_status = ttk.Label(email_limit, text="")
-        self.max_emails_status.grid(row=0, column=2, sticky="s")
-        ttk.Button(
-            email_limit,
-            text="Save",
-            command=self.save_max_emails,
-            bootstyle="secondary outline",
-        ).grid(row=1, column=2)
-
         ttk.Button(
             heading,
             text="Add rule",
             command=self.show_new_rule_editor,
             bootstyle="primary",
-        ).grid(row=1, column=1, sticky="e", pady=(10, 0))
+        ).grid(row=0, column=2, sticky="e", padx=(8, 0))
         self.destinations_button = ttk.Button(
             heading, text="Refresh folders / labels", command=self.refresh_destinations,
             bootstyle="secondary outline",
         )
-        self.destinations_button.grid(row=1, column=0, sticky="w", pady=(10, 0))
+        self.destinations_button.grid(row=0, column=1, sticky="e")
+        ttk.Label(heading, text="Each email is checked against your rules, lowest priority number first.",
+                  bootstyle="secondary").grid(row=1, column=0, columnspan=3, sticky="w", pady=(4, 0))
 
         heading.grid_columnconfigure(1, weight=1)
 
@@ -202,13 +206,28 @@ class MainPage(ttk.Frame):
             text="Settings",
             font=("Mouldy Cheese", 30),
             bootstyle="primary",
-        ).pack(pady=(70, 20))
+        ).pack(pady=(40, 12))
 
         ttk.Label(
             self.settings_tab,
             text="Personalize how the application looks and behaves.",
             bootstyle="secondary",
         ).pack(pady=(0, 24))
+
+        sifting = ttk.LabelFrame(self.settings_tab, text="Sifting", padding=20)
+        sifting.pack(fill="x", padx=80, pady=(0, 16))
+        ttk.Label(sifting, text="Emails per sift",
+                  font=("TkDefaultFont", 11, "bold")).grid(row=0, column=0, sticky="w")
+        ttk.Label(sifting, text="The most emails one Preview looks at (1 to 10000).",
+                  bootstyle="secondary").grid(row=1, column=0, sticky="w", pady=(3, 0))
+        limit = ttk.Frame(sifting)
+        limit.grid(row=0, column=1, rowspan=2, sticky="e", padx=(20, 0))
+        ttk.Entry(limit, textvariable=self.max_emails, width=8).pack(side="left")
+        ttk.Button(limit, text="Save", command=self.save_max_emails,
+                   bootstyle="secondary outline").pack(side="left", padx=(8, 0))
+        self.max_emails_status = ttk.Label(sifting, text="")
+        self.max_emails_status.grid(row=2, column=0, columnspan=2, sticky="e", pady=(4, 0))
+        sifting.grid_columnconfigure(0, weight=1)
 
         appearance = ttk.LabelFrame(
             self.settings_tab,
@@ -368,12 +387,15 @@ class MainPage(ttk.Frame):
         self.refresh_rules()
 
     def on_show(self):
+        account = getattr(self.controller.email_agent, "account", None)
+        self.account_label.config(text=f"Signed in as {account}" if isinstance(account, str) and account else "")
         self.preview_result = None
         self.apply_button.config(state="disabled")
         self.latest_records = []
         self._show_records([])
         self._refresh_sift_options()
         self.status.config(text="Ready to sift.")
+        self.unsubscribe_tab.reset()
         self.refresh_destinations()
 
     def refresh_destinations(self):
@@ -398,13 +420,26 @@ class MainPage(ttk.Frame):
         self.status.config(text=f"Could not load folders / labels: {error_text(error)}.")
 
     def _build_results_tab(self):
-        ttk.Label(self.results_tab, text="Review each action before applying it. Completed actions are skipped when resuming.",
-                  wraplength=700).pack(anchor="w", padx=20, pady=12)
+        top = ttk.Frame(self.results_tab)
+        top.pack(fill="x", padx=20, pady=(12, 8))
+        top.grid_columnconfigure(0, weight=1)
+        ttk.Label(top, text="Preview shows what each rule will do. Nothing changes until you apply it.",
+                  bootstyle="secondary").grid(row=0, column=0, sticky="w")
+        self.results_status = ttk.Label(top, text="", wraplength=560, justify="left")
+        self.results_status.grid(row=1, column=0, sticky="w", pady=(4, 0))
+        self.apply_button = ttk.Button(
+            top, text="Apply these changes", command=self.apply_preview,
+            state="disabled", bootstyle="warning", padding=(16, 6),
+        )
+        self.apply_button.grid(row=0, column=1, rowspan=2, sticky="e", padx=(12, 0))
+
         box = ttk.Frame(self.results_tab)
         box.pack(fill="both", expand=True, padx=20)
-        self.results = ttk.Treeview(box, columns=("subject", "rule", "action", "status", "details"), show="headings")
-        for column, width in (("subject", 200), ("rule", 130), ("action", 70), ("status", 80), ("details", 240)):
-            self.results.heading(column, text=column.title())
+        columns = (("subject", "Subject", 190), ("sender", "From", 150), ("rule", "Rule", 110),
+                   ("action", "Action", 150), ("status", "Status", 90), ("details", "Notes", 160))
+        self.results = ttk.Treeview(box, columns=[name for name, _, _ in columns], show="headings")
+        for column, heading, width in columns:
+            self.results.heading(column, text=heading)
             self.results.column(column, width=width, minwidth=60)
         vertical = ttk.Scrollbar(box, orient="vertical", command=self.results.yview)
         horizontal = ttk.Scrollbar(box, orient="horizontal", command=self.results.xview)
@@ -414,11 +449,18 @@ class MainPage(ttk.Frame):
         horizontal.grid(row=1, column=0, sticky="ew")
         box.grid_rowconfigure(0, weight=1)
         box.grid_columnconfigure(0, weight=1)
+        self.results_empty = ttk.Label(box, text="Run Preview on the Sift tab to see what your rules will do.",
+                                       bootstyle="secondary")
         buttons = ttk.Frame(self.results_tab)
         buttons.pack(fill="x", padx=20, pady=12)
-        ttk.Button(buttons, text="Export report", command=self.export_report).pack(side="left")
-        ttk.Button(buttons, text="Retry selected uncertain action", command=lambda: self.resolve_action(False)).pack(side="left", padx=8)
-        ttk.Button(buttons, text="Mark selected action completed", command=lambda: self.resolve_action(True)).pack(side="left")
+        ttk.Button(buttons, text="Export report", command=self.export_report,
+                   bootstyle="secondary outline").pack(side="left")
+        ttk.Label(buttons, text="Interrupted run? Select a 'Needs review' row:",
+                  bootstyle="secondary").pack(side="left", padx=(16, 6))
+        ttk.Button(buttons, text="Retry it", command=lambda: self.resolve_action(False),
+                   bootstyle="secondary outline").pack(side="left")
+        ttk.Button(buttons, text="Mark it done", command=lambda: self.resolve_action(True),
+                   bootstyle="secondary outline").pack(side="left", padx=(6, 0))
 
     def _show_records(self, records):
         self.latest_records = records
@@ -426,9 +468,15 @@ class MainPage(ttk.Frame):
         self.results.delete(*self.results.get_children())
         for row in records:
             for index, step in enumerate(row["actions"]):
-                details = step.get("error") or json.dumps(step["settings"], ensure_ascii=False)
-                item = self.results.insert("", "end", values=(row["subject"], step["rule"], step["action"], step["status"], details))
+                item = self.results.insert("", "end", values=(
+                    row["subject"], row.get("sender", ""), step["rule"],
+                    describe_action(step["action"], step["settings"], self.destinations),
+                    STATUS_LABELS.get(step["status"], step["status"]), step.get("error") or ""))
                 self.result_rows[item] = (row["message_id"], index, step["status"])
+        if self.result_rows:
+            self.results_empty.place_forget()
+        else:
+            self.results_empty.place(relx=0.5, rely=0.4, anchor="center")
 
     def resolve_action(self, completed):
         if self.sifting or not self.preview_result or not self.preview_result.journal:
@@ -479,7 +527,7 @@ class MainPage(ttk.Frame):
     def _set_busy(self, busy):
         self.sifting = busy
         self.go_button.config(state="disabled" if busy else "normal")
-        self.logout_button.config(state="disabled" if busy else "normal")
+        self.logout_button.config(state="disabled" if busy or getattr(self, "unsubscribing", False) is True else "normal")
         self.cancel_button.config(state="normal" if busy else "disabled")
         if hasattr(self, "apply_button"):
             self.apply_button.config(state="disabled")
@@ -536,11 +584,14 @@ class MainPage(ttk.Frame):
         if result.preview:
             self.preview_result = result
             uncertain = any(step["status"] == "uncertain" for row in result.records for step in row["actions"])
-            self.apply_button.config(state="disabled" if uncertain or result.warnings else "normal")
             count = sum(len(row["actions"]) for row in result.records)
-            self.status.config(text=f"Preview: {result.examined} emails, {count} actions. " + (
+            self.apply_button.config(state="disabled" if uncertain or result.warnings else "normal")
+            plural = lambda number, word: f"{number} {word}{'' if number == 1 else 's'}"
+            self.status.config(text=f"Preview: {plural(result.examined, 'email')}, {plural(count, 'action')}. " + (
                 " ".join(result.warnings) if result.warnings else
-                "Review uncertain actions in Results before resuming." if uncertain else "Review Results, then choose Apply preview on Sift."))
+                "Review the rows marked 'Needs review' before resuming." if uncertain else
+                "Check the list, then choose Apply these changes." if count else
+                "No rules matched. Apply to record these emails as sifted."))
             self.progress.stop()
             self.progress.config(mode="determinate", maximum=100, value=100)
             self.notebook.select(self.results_tab)
@@ -574,7 +625,7 @@ class MainPage(ttk.Frame):
         self.status.config(text=f"{detail} Completed changes remain; checkpoint was not advanced. Preview again to recover.")
 
     def logout(self):
-        if self.sifting or self.controller.closing:
+        if self.sifting or getattr(self, "unsubscribing", False) is True or self.controller.closing:
             return
         client = self.controller.email_agent
         self._set_busy(True)

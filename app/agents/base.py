@@ -4,6 +4,7 @@ from abc import ABC, abstractmethod
 
 class EmailAgent(ABC):
     mailbox_key = None
+    account = None  # Display name of the signed-in mailbox, if known.
 
     async def close(self):
         """Release session resources without forgetting the account."""
@@ -11,6 +12,16 @@ class EmailAgent(ABC):
     async def list_destinations(self):
         """Return a mapping of display names to provider destination IDs."""
         raise NotImplementedError("This provider cannot list destinations")
+
+    supports_unsubscribe = False
+
+    async def get_list_headers(self, max_messages=500, *, cancel=None, progress=None):
+        """Return newest messages' sender, subject, date and List-Unsubscribe headers."""
+        raise NotImplementedError("This provider cannot scan for mailing lists yet")
+
+    async def send_unsubscribe_email(self, address, subject, body):
+        """Send a plain-text unsubscribe request from the signed-in account."""
+        raise NotImplementedError("This provider cannot send unsubscribe emails yet")
 
     async def validate_destinations(self, destinations):
         available = await self.list_destinations()
@@ -22,6 +33,11 @@ class EmailAgent(ABC):
     @abstractmethod
     def authenticate(cls):
         """Return a connected agent; called on the worker thread."""
+
+    @classmethod
+    def restore(cls):
+        """Reconnect a remembered login without user interaction (worker thread)."""
+        raise NotImplementedError("This provider cannot remember logins")
 
     @abstractmethod
     def logout(self):

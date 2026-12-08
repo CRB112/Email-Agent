@@ -1,83 +1,56 @@
-"""Collapsible rule summary widget."""
+"""Saved rule summary card."""
 
-import re
-import tkinter as tk
 from tkinter import messagebox
 
 import ttkbootstrap as ttk
 
+from app.rules.definitions import describe_actions, describe_match
 from app.widgets.rule_editor import RuleEditor
 
 
 class RuleCard(ttk.Frame):
+    """A saved rule shown as a plain-English summary with Edit/Delete."""
+
     def __init__(self, parent, rule, on_save=None, on_delete=None, destinations=None):
-        super().__init__(parent, padding=8)
-        self.expanded = False
+        super().__init__(parent, padding=(12, 8), borderwidth=1, relief="solid")
         self.rule = rule
         self.on_save = on_save
         self.on_delete = on_delete
         self.destinations = destinations
         self.editor = None
-        self.header_text = tk.StringVar()
 
-        ttk.Button(
-            self,
-            textvariable=self.header_text,
-            command=self.toggle,
-            bootstyle="secondary outline",
-        ).pack(fill="x")
+        summary = ttk.Frame(self)
+        summary.pack(fill="x")
+        summary.grid_columnconfigure(0, weight=1)
 
-        self.details = ttk.Frame(self, padding=(10, 8, 10, 4))
-        self._build_details()
-        self._update_header()
+        title = ttk.Frame(summary)
+        title.grid(row=0, column=0, sticky="w")
+        ttk.Label(title, text=rule.get("name", "Unnamed rule"),
+                  font=("TkDefaultFont", 11, "bold")).pack(side="left")
+        ttk.Label(title, text=f"  ·  priority {rule.get('priority', 100)}",
+                  bootstyle="secondary").pack(side="left")
 
-    def _build_details(self):
-        values = (
-            ("Match", self._format_match_type(self.rule.get("type"))),
-            ("Conditions", self._format_settings(self.rule.get("settings", {}))),
-            ("Actions", self._format_actions(self.rule.get("modify", {}))),
-            ("Priority", self.rule.get("priority", 100)),
+        self.summary_label = ttk.Label(
+            summary, text=self.summary_text(rule, destinations),
+            justify="left", wraplength=520,
         )
+        self.summary_label.grid(row=1, column=0, sticky="w", pady=(4, 0))
+        self.summary_label.bind("<Configure>", lambda event: event.widget.configure(
+            wraplength=max(120, event.width)))
 
-        for row, (label, value) in enumerate(values):
-            ttk.Label(
-                self.details,
-                text=f"{label}:",
-                font=("TkDefaultFont", 9, "bold"),
-            ).grid(row=row, column=0, sticky="nw", padx=(0, 12), pady=3)
-            ttk.Label(
-                self.details,
-                text=str(value),
-                justify="left",
-                wraplength=360,
-            ).grid(row=row, column=1, sticky="nw", pady=3)
-
-        self.details.grid_columnconfigure(1, weight=1)
-
-        actions = ttk.Frame(self.details)
-        actions.grid(
-            row=len(values),
-            column=0,
-            columnspan=2,
-            sticky="e",
-            pady=(8, 0),
-        )
-
-        if self.on_delete is not None:
-            ttk.Button(
-                actions,
-                text="Delete rule",
-                command=self.confirm_delete,
-                bootstyle="danger outline",
-            ).pack(side="left", padx=(0, 6))
-
+        buttons = ttk.Frame(summary)
+        buttons.grid(row=0, column=1, rowspan=2, sticky="e", padx=(12, 0))
         if self.on_save is not None:
-            ttk.Button(
-                actions,
-                text="Edit rule",
-                command=self.show_editor,
-                bootstyle="primary outline",
-            ).pack(side="left")
+            ttk.Button(buttons, text="Edit", command=self.show_editor,
+                       bootstyle="primary outline").pack(side="left")
+        if self.on_delete is not None:
+            ttk.Button(buttons, text="Delete", command=self.confirm_delete,
+                       bootstyle="danger outline").pack(side="left", padx=(6, 0))
+
+    @staticmethod
+    def summary_text(rule, destinations=None):
+        return (f"When: {describe_match(rule)}\n"
+                f"Then: {describe_actions(rule.get('modify', {}), destinations)}")
 
     def show_editor(self):
         if self.editor is not None:
@@ -92,7 +65,7 @@ class RuleCard(ttk.Frame):
             allow_action_type_changes=True,
             destinations=self.destinations,
         )
-        self.editor.pack(fill="x")
+        self.editor.pack(fill="x", pady=(8, 0))
 
     def hide_editor(self):
         if self.editor is not None:
@@ -108,66 +81,3 @@ class RuleCard(ttk.Frame):
         )
         if confirmed:
             self.on_delete()
-
-    def toggle(self):
-        self.expanded = not self.expanded
-        if self.expanded:
-            self.details.pack(fill="x")
-        else:
-            self.details.pack_forget()
-        self._update_header()
-
-    def _update_header(self):
-        arrow = "▼" if self.expanded else "▶"
-        name = self.rule.get("name", "Unnamed rule")
-        self.header_text.set(f"{arrow}  {name}")
-
-    @staticmethod
-    def _readable_name(value):
-        if not value:
-            return "Not specified"
-        value = str(value).replace("_", " ").strip()
-        value = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", value)
-        return value.title()
-
-    @classmethod
-    def _format_value(cls, value):
-        if isinstance(value, bool):
-            return "Yes" if value else "No"
-        if value is None:
-            return "Not specified"
-        if isinstance(value, list):
-            return ", ".join(cls._format_value(item) for item in value) or "None"
-        if isinstance(value, dict):
-            return cls._format_settings(value)
-        return str(value)
-
-    @classmethod
-    def _format_settings(cls, settings):
-        if not settings:
-            return "None"
-        return "\n".join(
-            f"{cls._readable_name(name)}: {cls._format_value(value)}"
-            for name, value in settings.items()
-        )
-
-    @classmethod
-    def _format_match_type(cls, match_type):
-        if not match_type:
-            return "Not specified"
-        return cls._readable_name(str(match_type).removeprefix("match_"))
-
-    @classmethod
-    def _format_actions(cls, actions):
-        if not actions:
-            return "None"
-
-        formatted = []
-        for action, settings in actions.items():
-            action_name = cls._readable_name(action)
-            if settings:
-                details = cls._format_settings(settings).replace("\n", "; ")
-                formatted.append(f"{action_name} — {details}")
-            else:
-                formatted.append(action_name)
-        return "\n".join(formatted)

@@ -69,12 +69,26 @@ class GmailConfigurationTests(unittest.TestCase):
         with patch.dict(os.environ, {"GMAIL_CLIENT_SECRET_FILE": "/missing/client.json"}):
             self.assertEqual(GmailAgent._client_config(self.path), self.config)
 
-    def test_default_path_expands_home(self):
-        path = self.path.parent / ".config" / "EmailSiftingAgent" / "gmail-client.json"
-        path.parent.mkdir(parents=True)
-        path.write_text(json.dumps(self.config), encoding="utf-8")
-        with patch.dict(os.environ, {"HOME": str(self.path.parent)}, clear=True):
+    def test_default_path_is_in_the_settings_folder(self):
+        from app.parser import parser
+        with patch.object(parser, "USER_OPTIONS_DIR", self.path.parent), \
+             patch.dict(os.environ, {}, clear=True):
+            (self.path.parent / "gmail-client.json").write_text(json.dumps(self.config), encoding="utf-8")
             self.assertEqual(GmailAgent._client_config(), self.config)
+
+    def test_saving_a_chosen_client_keeps_a_private_validated_copy(self):
+        from app.parser import parser
+        self.write(self.config)
+        saved_dir = self.path.parent / "settings"
+        with patch.object(parser, "USER_OPTIONS_DIR", saved_dir):
+            saved = GmailAgent.save_client_file(self.path)
+            self.assertEqual(saved, saved_dir / "gmail-client.json")
+            self.assertEqual(json.loads(saved.read_text()), self.config)
+            self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+            self.write({"web": {}})
+            with self.assertRaisesRegex(ValueError, "Desktop app"):
+                GmailAgent.save_client_file(self.path)
+            self.assertEqual(json.loads(saved.read_text()), self.config)
 
 
 class GmailLoginSetupTests(unittest.TestCase):
@@ -82,17 +96,30 @@ class GmailLoginSetupTests(unittest.TestCase):
         self.page = SimpleNamespace(
             controller=SimpleNamespace(closing=False, worker=Mock()),
             login_button=Mock(), gmail_button=Mock(), gmail_setup_button=Mock(),
-            status=Mock(), gmail_credentials_file=None,
+            status=Mock(), gmail_credentials_file=None, continue_button=Mock(),
+            _show_continue=Mock(),
         )
+        self.page._buttons = lambda: LoginPage._buttons(self.page)
+        self.page._set_busy = lambda busy: LoginPage._set_busy(self.page, busy)
         self.page.login_button.instate.return_value = False
 
     def test_select_client_file_and_cancel_preserves_selection(self):
-        with patch("app.pages.login_page.filedialog.askopenfilename",
+        self.page._update_gmail_hint = Mock()
+        with patch.object(GmailAgent, "save_client_file", return_value=Path("/saved/gmail-client.json")) as save, \
+             patch("app.pages.login_page.filedialog.askopenfilename",
                    side_effect=["/tmp/selected-client.json", ""]):
             LoginPage.choose_gmail_client(self.page)
-            self.assertEqual(self.page.gmail_credentials_file, "/tmp/selected-client.json")
+            save.assert_called_once_with("/tmp/selected-client.json")
+            self.assertEqual(self.page.gmail_credentials_file, "/saved/gmail-client.json")
             LoginPage.choose_gmail_client(self.page)
-            self.assertEqual(self.page.gmail_credentials_file, "/tmp/selected-client.json")
+            self.assertEqual(self.page.gmail_credentials_file, "/saved/gmail-client.json")
+
+    def test_invalid_selection_is_rejected_with_reason(self):
+        with patch.object(GmailAgent, "save_client_file", side_effect=ValueError("needs Desktop app")), \
+             patch("app.pages.login_page.filedialog.askopenfilename", return_value="/tmp/web.json"):
+            LoginPage.choose_gmail_client(self.page)
+        self.assertIsNone(self.page.gmail_credentials_file)
+        self.assertIn("needs Desktop app", self.page.status.config.call_args.kwargs["text"])
 
     def test_cannot_change_client_during_login(self):
         self.page.login_button.instate.return_value = True
