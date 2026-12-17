@@ -46,8 +46,10 @@ class EmailAgent(ABC):
     @abstractmethod
     async def get_emails(self, received_after=None, max_emails=100, *,
                          oldest_first=False, received_before=None,
-                         checkpoint_ids=(), cancel=None):
+                         checkpoint_ids=(), cancel=None, progress=None):
         """Return inbox messages sorted by received_date_time, up to the limit.
+
+        A slow provider may call progress(text, done, total) while downloading.
 
         Messages expose id, subject, from_.email_address.address, body.content,
         and a UTC received_date_time. Oldest-first includes the lower timestamp

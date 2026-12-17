@@ -211,8 +211,7 @@ class FetchEfficiencyTests(unittest.IsolatedAsyncioTestCase):
         emails = await self.agent.get_emails(max_emails=10, oldest_first=True)
         self.assertEqual([email.id for email in emails], [str(i) for i in range(1, 11)])
         calls = [call.kwargs for call in self.messages.get.call_args_list]
-        self.assertEqual(sum(call['format'] == 'raw' for call in calls), 10)
-        self.assertEqual(sum(call['format'] == 'minimal' for call in calls), 10)
+        self.assertEqual([call['format'] for call in calls], ['raw'] * 10)
         self.assertEqual(self.messages.list.call_count, 2)
 
     async def test_newest_batch_stops_paging_when_full(self):
@@ -220,7 +219,7 @@ class FetchEfficiencyTests(unittest.IsolatedAsyncioTestCase):
         emails = await self.agent.get_emails(max_emails=10)
         self.assertEqual([email.id for email in emails], [str(i) for i in range(1000, 990, -1)])
         self.assertEqual(self.messages.list.call_count, 1)
-        self.assertEqual(self.messages.get.call_count, 20)
+        self.assertEqual(self.messages.get.call_count, 10)
 
     async def test_timestamp_ties_drain_even_when_server_reorders_ties(self):
         self.records = {str(i): record(str(i), 1000) for i in range(35)}

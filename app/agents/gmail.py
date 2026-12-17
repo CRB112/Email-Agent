@@ -10,6 +10,7 @@ from email.utils import parseaddr
 from pathlib import Path
 from types import SimpleNamespace
 
+from app.agents import gmail_quota as quota
 from app.agents.base import EmailAgent
 from app.services import credential_store as store
 from app.services.control import check_cancelled
@@ -20,6 +21,7 @@ SCOPES = ["https://www.googleapis.com/auth/gmail.modify"]
 class GmailAgent(EmailAgent):
     def __init__(self, client):
         self.client = client
+        self.quota = quota.GmailQuota()
 
     @staticmethod
     def default_client_path():
@@ -159,7 +161,7 @@ class GmailAgent(EmailAgent):
 
     async def get_emails(self, received_after=None, max_emails=100, *,
                          oldest_first=False, received_before=None,
-                         checkpoint_ids=(), cancel=None):
+                         checkpoint_ids=(), cancel=None, progress=None):
         if max_emails < 1:
             raise ValueError("max_emails must be positive")
         lower = datetime.fromisoformat(received_after.replace("Z", "+00:00")) if received_after else None
@@ -172,65 +174,68 @@ class GmailAgent(EmailAgent):
         if upper:
             query.append(f"before:{int(upper.timestamp()) + 1}")
         # Gmail documents newest-first listing. Oldest-first needs every ID page,
-        # but only the selected batch needs metadata and MIME bodies.
+        # but only the selected batch needs MIME bodies.
         ids = []
-        excluded = set(checkpoint_ids)
-        seen = set()
-        selected = []
+        seen = set(checkpoint_ids)
+        emails = []
         page = None
         while True:
             check_cancelled(cancel)
-            response = self._messages().list(
+            response = self.quota.execute(self._messages().list(
                 userId="me", labelIds=["INBOX"], q=" ".join(query),
                 maxResults=500, pageToken=page,
-            ).execute()
+            ), quota.LIST, cancel)
             check_cancelled(cancel)
             candidates = [item["id"] for item in response.get("messages", [])]
             if oldest_first:
                 ids.extend(candidates)
             else:
-                selected.extend(self._select(candidates, max_emails - len(selected),
-                                             lower, upper, excluded, seen, cancel, oldest_first))
-                if len(selected) >= max_emails:
+                self._download(candidates, emails, max_emails, lower, upper, seen,
+                               cancel, oldest_first, progress)
+                if len(emails) >= max_emails:
                     break
             page = response.get("nextPageToken")
             if not page:
                 break
         if oldest_first:
-            selected = self._select(reversed(ids), max_emails, lower, upper,
-                                    excluded, seen, cancel, oldest_first)
-        emails = []
-        for message_id in selected:
-            check_cancelled(cancel)
-            record = self._messages().get(userId="me", id=message_id, format="raw").execute()
-            check_cancelled(cancel)
-            emails.append(self._email(record))
+            self._download(reversed(ids), emails, min(max_emails, len(ids)), lower, upper,
+                           seen, cancel, oldest_first, progress)
         emails.sort(key=lambda email: (email.received_date_time, email.id), reverse=not oldest_first)
         return emails
 
-    def _select(self, candidates, limit, lower, upper, excluded, seen, cancel, inclusive):
-        selected = []
+    def _download(self, candidates, emails, limit, lower, upper, seen, cancel, inclusive, progress):
+        """Append in-range messages up to the limit.
+
+        The raw response includes internalDate, so one request covers both the
+        exact date check and the body.
+        """
+        def report(text):
+            if progress:
+                progress(text, len(emails), limit)
+
         for message_id in candidates:
+            if len(emails) >= limit:
+                break
             check_cancelled(cancel)
-            if message_id in seen or message_id in excluded:
+            if message_id in seen:
                 continue
             seen.add(message_id)
-            metadata = self._messages().get(userId="me", id=message_id, format="minimal",
-                                            fields="id,internalDate").execute()
+            record = self.quota.execute(
+                self._messages().get(userId="me", id=message_id, format="raw"),
+                quota.GET_RAW, cancel,
+                lambda: report("Waiting for Gmail's per-minute limit..."))
             check_cancelled(cancel)
-            date = datetime.fromtimestamp(int(metadata["internalDate"]) / 1000, timezone.utc)
+            email = self._email(record)
+            date = email.received_date_time
             if lower and (date < lower or (date == lower and not inclusive)):
                 continue
             if upper and date > upper:
                 continue
-            selected.append(message_id)
-            if len(selected) >= limit:
-                break
-        return selected
+            emails.append(email)
+            report("Reading emails...")
 
     supports_unsubscribe = True
     LIST_HEADERS = ["From", "Subject", "List-Unsubscribe", "List-Unsubscribe-Post"]
-    # messages.get costs 5 quota units; Gmail allows 250 units/user/second.
     HEADER_BATCH = 25
 
     async def get_list_headers(self, max_messages=500, *, cancel=None, progress=None):
@@ -239,10 +244,10 @@ class GmailAgent(EmailAgent):
         ids, page = [], None
         while len(ids) < max_messages:
             check_cancelled(cancel)
-            response = self._messages().list(
+            response = self.quota.execute(self._messages().list(
                 userId="me", q="-in:sent -in:drafts -in:chats",
                 maxResults=min(500, max_messages - len(ids)), pageToken=page,
-            ).execute()
+            ), quota.LIST, cancel)
             ids.extend(item["id"] for item in response.get("messages", []))
             page = response.get("nextPageToken")
             if not page:
@@ -263,11 +268,15 @@ class GmailAgent(EmailAgent):
             batch = self.client.new_batch_http_request(callback=received)
             for message_id in chunk:
                 batch.add(self._metadata_request(message_id), request_id=message_id)
+            waiting = (lambda: progress("Waiting for Gmail's per-minute limit...", start, len(ids))
+                       ) if progress else None
+            self.quota.spend(len(chunk) * quota.GET_METADATA, cancel, waiting)
             batch.execute()
             # Reads are safe to repeat; retry rate-limited items one at a time.
             for message_id in failed:
                 check_cancelled(cancel)
-                records[message_id] = self._metadata_request(message_id).execute()
+                records[message_id] = self.quota.execute(
+                    self._metadata_request(message_id), quota.GET_METADATA, cancel, waiting)
             if progress:
                 progress("Scanning for mailing lists...", min(start + len(chunk), len(ids)), len(ids))
         return [self._list_header_record(records[message_id]) for message_id in ids]
@@ -298,10 +307,15 @@ class GmailAgent(EmailAgent):
         message["Subject"] = subject
         message.set_content(body)
         raw = base64.urlsafe_b64encode(message.as_bytes()).decode("ascii")
-        return self._messages().send(userId="me", body={"raw": raw}).execute()
+        return self.quota.execute(
+            self._messages().send(userId="me", body={"raw": raw}), quota.SEND)
+
+    def _list_labels(self):
+        return self.quota.execute(self.client.users().labels().list(userId="me"),
+                                  quota.LABELS).get("labels", [])
 
     async def list_destinations(self):
-        labels =self.client.users().labels().list(userId="me").execute().get("labels", [])
+        labels = self._list_labels()
         self._labels = labels
         return {"Archive": "archive", **{label["name"]: label["id"] for label in labels
                                           if label.get("type") == "user"}}
@@ -313,7 +327,8 @@ class GmailAgent(EmailAgent):
             self.client = None
 
     async def delete(self, email):
-        return self._messages().trash(userId="me", id=email.id).execute()
+        return self.quota.execute(
+            self._messages().trash(userId="me", id=email.id), quota.TRASH)
 
     async def move(self, email, destination):
         if destination.lower() == "archive":
@@ -321,7 +336,7 @@ class GmailAgent(EmailAgent):
         else:
             labels = getattr(self, "_labels", None)
             if labels is None:
-                labels = self.client.users().labels().list(userId="me").execute().get("labels", [])
+                labels = self._list_labels()
             label = next((label for label in labels
                           if label["id"] == destination or label["name"] == destination), None)
             if label is None:
@@ -334,9 +349,9 @@ class GmailAgent(EmailAgent):
         return self._modify(email, added, ["INBOX"])
 
     def _modify(self, email, added, removed):
-        return self._messages().modify(userId="me", id=email.id, body={
+        return self.quota.execute(self._messages().modify(userId="me", id=email.id, body={
             "addLabelIds": added, "removeLabelIds": removed,
-        }).execute()
+        }), quota.MODIFY)
 
     async def mark(self, email, kind, value):
         value = value.lower()

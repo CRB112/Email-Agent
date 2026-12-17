@@ -52,7 +52,7 @@ async def sift(graph_client, options, mode, cancel, report, *, preview=False, pr
             emails = await getEmails(
                 graph_client, previous, options.get("max_emails", 100),
                 oldest_first=mode == "since_last", received_before=started,
-                checkpoint_ids=ids, cancel=cancel,
+                checkpoint_ids=ids, cancel=cancel, progress=report,
             )
             check_cancelled(cancel)
             updates = {"sift_mode": mode}

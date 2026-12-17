@@ -72,7 +72,7 @@ class MicrosoftGraphAgent(EmailAgent):
             if folder is None or not folder.id:
                 raise ValueError(f"Microsoft folder is unavailable: {destination}")
 
-    async def get_emails(self, received_after=None, max_emails=100, **kwargs):
+    async def get_emails(self, received_after=None, max_emails=100, *, progress=None, **kwargs):
         if max_emails < 1:
             raise ValueError("max_emails must be positive")
         return await graph.getEmails(self.client, received_after, max_emails, **kwargs)
